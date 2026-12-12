@@ -13,6 +13,7 @@
 #include "SessionPresentation.h"
 #include "SessionStatusMailbox.h"
 #include "SteamDiscovery.h"
+#include "UpdateFlow.h"
 #include "Win32FixPlatform.h"
 
 #include <cstdint>
@@ -343,6 +344,11 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE previousInstance
 
     std::unique_ptr<ScopedHandle> instanceMutex;
     if (!commandLine.selfTest && !commandLine.diagnose) {
+        const bool unattended = commandLine.noGui || commandLine.observeCandidate;
+        if (civ6fix::UpdateBlocksStartup(unattended)) {
+            if (unattended) ConsoleLine(L"更新正在进行或等待恢复。请稍后打开图形界面完成恢复。");
+            return 9;
+        }
         HANDLE mutex = CreateMutexW(nullptr, FALSE, kInstanceMutexName);
         if (mutex == nullptr) {
             ConsoleLine(L"无法建立单实例锁；为安全起见没有继续。");
@@ -363,6 +369,8 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE previousInstance
             }
             return civ6fix::ExitCodeForExistingInstance(commandLine.noGui || commandLine.observeCandidate);
         }
+        // An update may have taken over while the previous instance was exiting.
+        if (civ6fix::UpdateBlocksStartup(unattended)) return 9;
     }
 
     civ6fix::Logger logger;

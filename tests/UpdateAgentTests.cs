@@ -15,6 +15,11 @@ internal static class UpdateAgentTests {
         var t=Path.Combine(Path.GetTempPath(),"Civ6Fix-Update-Test-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(t);
         try{
+            var gate=@"Local\Civ6Fix-Test-"+Guid.NewGuid().ToString("N");
+            using(UpdateAgent.BeginUpdate(gate)){
+                Check(Reject(()=>{using(UpdateAgent.BeginUpdate(gate)){};}),"concurrent update or recovery is refused during handoff");
+            }
+            using(UpdateAgent.BeginUpdate(gate)){Check(true,"the next updater can start after handoff");}
             const string v="9.10.0", content="synthetic payload"; var entry="Civ6_2K_Online_Fix_"+v+"/"+UpdateAgent.Exe;
             Check(UpdateAgent.Newer(v,"9.9.0") && UpdateAgent.Newer(v,"9.10.0-rc.1") &&
                   !UpdateAgent.Newer(v,v) && !UpdateAgent.Newer("1.0.0","2.0.0") && !UpdateAgent.Stable("../9.10.0"),

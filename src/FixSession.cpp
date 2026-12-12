@@ -119,17 +119,16 @@ SessionResult FixSession::Run() {
     if (cancelledBeforeWrite()) return Finish(SessionResult::CancelledBeforeWrite);
 
     bool initialSteamLaunchPending = options_.launchViaSteam;
-    bool steamLaunchAttempted = false;
     std::wstring steamLaunchFailureDetail;
     const auto launchSteamIfRequested = [&]() {
         const bool requestedByUser =
             steamLaunchRequested_.exchange(false, std::memory_order_acq_rel);
         const bool requested = initialSteamLaunchPending || requestedByUser;
         initialSteamLaunchPending = false;
-        if (!requested || steamLaunchAttempted || cancelledBeforeWrite()) {
+        if (!requested || diagnostics_.steamLaunchAttempted || cancelledBeforeWrite()) {
             return true;
         }
-        steamLaunchAttempted = true;
+        diagnostics_.steamLaunchAttempted = true;
         std::wstring launchDetail;
         if (!platform_.LaunchViaSteam(launchDetail)) {
             steamLaunchFailureDetail = std::move(launchDetail);
@@ -321,7 +320,7 @@ SessionResult FixSession::Run() {
         }
         if (decision == MonitorDecision::DetachTimedOutAndKeepHook) {
             if (buildUse == BuildUseDecision::InstallCompatibleGuard &&
-                CompleteSample(current) && diagnostics_.lastGoodCounter == 0) {
+                diagnostics_.CanConcludeNoInterception()) {
                 const auto cleanup = platform_.RestoreOwnedHook(target, installation.guard);
                 diagnostics_.compatibilityCleanup = cleanup;
                 if (cleanup == HookCleanupOutcome::TargetExited)

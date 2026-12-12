@@ -59,6 +59,16 @@ try {
     }
     Write-Output 'PASS: explicit used-directory verification preserves additional user files'
 
+    $inventory = Join-Path $fixtureFull 'build_manifest.json'
+    @{ReleaseFiles=@('payload.txt','verify_hashes.ps1','build_manifest.json')} |
+        ConvertTo-Json | Set-Content -LiteralPath $inventory -Encoding utf8NoBOM
+    $rejectedIncomplete = $false
+    try { & $verifier -AllowAdditionalFiles | Out-Null }
+    catch { $rejectedIncomplete = $_.Exception.Message -like '*release inventory*' }
+    if (!$rejectedIncomplete) {throw 'Used directory verifier accepted a truncated release list.'}
+    Write-Output 'PASS: additional files cannot hide a truncated release checksum list'
+    Remove-Item -LiteralPath $inventory -Force
+
     Remove-Item -LiteralPath $unlisted -Force
     $checksumFile = Join-Path $fixtureFull 'SHA256SUMS.txt'
     $validChecksumLines = @(Get-Content -LiteralPath $checksumFile)

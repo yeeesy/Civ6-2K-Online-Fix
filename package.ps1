@@ -234,6 +234,12 @@ foreach ($relative in $declaredFiles) {
     }
 }
 
+$inventory = @(Get-ChildItem -LiteralPath $packageRoot -File -Recurse -Force |
+    ForEach-Object { [IO.Path]::GetRelativePath($packageRoot, $_.FullName).Replace('\','/') })
+$buildManifest | Add-Member -NotePropertyName ReleaseFiles -NotePropertyValue @($inventory | Sort-Object)
+$buildManifest | ConvertTo-Json -Depth 6 |
+    Set-Content -LiteralPath (Join-Path $packageRoot 'build_manifest.json') -Encoding utf8NoBOM
+
 $hashLines = @()
 $filesToHash = @(Get-ChildItem -LiteralPath $packageRoot -File -Recurse |
     Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |

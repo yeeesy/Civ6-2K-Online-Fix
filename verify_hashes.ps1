@@ -65,6 +65,20 @@ if ($verified -eq 0) {
     throw 'No package files were listed in the checksum file.'
 }
 
+# Check the independent path inventory even when the portable folder contains user files.
+$manifestPath = Join-Path $PSScriptRoot 'build_manifest.json'
+if ((Test-Path -LiteralPath $manifestPath) -or
+    (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Civ6_2K_Online_Fix.exe'))) {
+    if (!$listedFiles.Contains($manifestPath)) { throw 'Missing release inventory in checksum list.' }
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $manifest.ReleaseFiles) {
+        $path = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $entry))
+        if (!$expected.Add($path)) { throw 'Duplicate path in release inventory.' }
+    }
+    if (!$expected.SetEquals($listedFiles)) { throw 'Checksum list differs from release inventory.' }
+}
+
 $actualFiles = @($packageEntries | Where-Object {
     -not $_.PSIsContainer -and
     -not $_.FullName.Equals(

@@ -61,6 +61,28 @@ bool RunPackageHelper(const std::wstring& operation,bool recovery=false) {
     return wait==WAIT_OBJECT_0 && code==0;
 }
 }
+bool HasPendingTransaction(const fs::path& root) {
+    constexpr std::wstring_view prefix=L".civ6-update-";
+    std::error_code ec;
+    for(fs::directory_iterator it(root,ec),end;!ec && it!=end;it.increment(ec)){
+        const auto name=it->path().filename().wstring();
+        if(name.size()!=prefix.size()+32 || name.compare(0,prefix.size(),prefix)!=0 ||
+           name.find_first_not_of(L"0123456789abcdef",prefix.size())!=std::wstring::npos)continue;
+        if(it->is_directory(ec) || ec)return true;
+    }
+    return !!ec;
+}
+bool UpdateBlocksStartup(bool headless) {
+    // Only a GUI child can complete the verified ready/commit handshake.
+    if(!headless && GetEnvironmentVariableW(L"CIV6FIX_UPDATE_HANDOFF",nullptr,0)>0)return false;
+    const auto event=OpenEventW(SYNCHRONIZE,FALSE,L"Local\\Civ6Fix-UpdateActive");
+    if(event){CloseHandle(event);return true;}
+    if(GetLastError()!=ERROR_FILE_NOT_FOUND)return true;
+    if(!headless)return false;
+    std::vector<wchar_t> module(32768);
+    const auto length=GetModuleFileNameW(nullptr,module.data(),static_cast<DWORD>(module.size()));
+    return !length || length>=module.size() || HasPendingTransaction(fs::path(module.data()).parent_path());
+}
 bool CompleteUpdateHandoff() {
     // Only the authenticated update helper gives its newly launched child this token.
     // A failed handoff exits BEFORE a repair session starts.
@@ -77,12 +99,9 @@ bool CompleteUpdateHandoff() {
     const auto identity=std::to_wstring(GetCurrentProcessId())+L" "+std::to_wstring(creation);
     if(!n){
         if(variableError!=ERROR_ENVVAR_NOT_FOUND)return false;
-        std::error_code error;
-        for(const auto& entry:fs::directory_iterator(fs::path(target).parent_path(),error)){
-            if(entry.path().filename().wstring().find(L".civ6-update-")==0)
-                return RunPackageHelper(L"recover \""+target+L"\" "+identity,true);
-        }
-        return !error;
+        if(HasPendingTransaction(fs::path(target).parent_path()))
+            return RunPackageHelper(L"recover \""+target+L"\" "+identity,true);
+        return true;
     }
     if(n!=32 || std::wstring_view(token).find_first_not_of(L"0123456789abcdef")!=std::wstring_view::npos)return false;
     SetEnvironmentVariableW(L"CIV6FIX_UPDATE_HANDOFF",nullptr);

@@ -10,6 +10,7 @@ docs/RELEASE_NOTES_1.1.0.md
 docs/RELEASE_NOTES_1.2.md
 docs/RELEASE_NOTES_1.2.1.md
 docs/RELEASE_NOTES_1.2.2.md
+docs/RELEASE_NOTES_1.2.3.md
 docs/REVIEW_2026-09-27.md
 src/AppWindow.cpp
 src/AppWindow.h
