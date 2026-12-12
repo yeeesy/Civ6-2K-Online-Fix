@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
@@ -48,7 +49,7 @@ internal static class PackageUpdate {
             if(raw.Length==0)continue;
             Need(raw.Length>66 && raw.Substring(64,2)=="  ");
             var hash=raw.Substring(0,64);var path=raw.Substring(66);
-            Need(Hex(hash) && Managed(path) && path!=Sums && !result.ContainsKey(path));
+            Need(Hex(hash) && Managed(path) && !String.Equals(path,Sums,StringComparison.OrdinalIgnoreCase) && !result.ContainsKey(path));
             result.Add(path,hash.ToUpperInvariant());Need(result.Count<=4096);
         }
         Need(result.ContainsKey(UpdateAgent.Exe));return result;
@@ -99,14 +100,36 @@ internal static class PackageUpdate {
         return package.Hashes.All(x=>File.Exists(At(root,x.Key)) &&
             String.Equals(UpdateAgent.HashFile(At(root,x.Key)),x.Value,StringComparison.OrdinalIgnoreCase));
     }
+    // New files are moved on the target volume. A digest alone does not
+    // establish ownership if another program created an identical file.
+    [StructLayout(LayoutKind.Sequential)]
+    struct FileInfoByHandle {
+        public uint Attributes,CreatedLow,CreatedHigh,AccessLow,AccessHigh,WriteLow,WriteHigh;
+        public uint Volume,SizeHigh,SizeLow,Links,IndexHigh,IndexLow;
+    }
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file,out FileInfoByHandle info);
+    static string Identity(string path) {
+        using(var stream=File.OpenRead(path)){
+            FileInfoByHandle info;
+            Need(GetFileInformationByHandle(stream.SafeFileHandle,out info) && (info.IndexLow|info.IndexHigh)!=0);
+            return String.Format("{0:X8}{1:X8}{2:X8}{3:X8}{4:X8}",info.Volume,info.IndexHigh,info.IndexLow,
+                                 info.CreatedHigh,info.CreatedLow);
+        }
+    }
+    internal static bool IsTransactionName(string name) {
+        return Regex.IsMatch(name,@"\A\.civ6-update-[0-9a-f]{32}\z");
+    }
     public sealed class Change {
-        public string Path,OldHash,NewHash;
+        public string Path,OldHash,NewHash,NewFileId;
         public bool Existed;
     }
     public sealed class Journal {
         public string State;
         public List<Change> Changes;
         public List<string> Directories;
+        // Null only in 1.2.2 journals. The prefix includes the in-flight step.
+        public int? Started;
     }
     internal sealed class Transaction : IDisposable {
         readonly string root,work;
@@ -124,7 +147,7 @@ internal static class PackageUpdate {
                 if(legacy && String.Equals(pair.Key,UpdateAgent.Exe,StringComparison.OrdinalIgnoreCase))continue;
                 var target=At(root,pair.Key);Need(!Directory.Exists(target));var exists=File.Exists(target);
                 var previous=exists?UpdateAgent.HashFile(target):null;
-                if(exists && pair.Key!=Sums && !String.Equals(pair.Key,UpdateAgent.Exe,StringComparison.OrdinalIgnoreCase)){
+                if(exists && pair.Key!=Sums){
                     string expected;Need(old.TryGetValue(pair.Key,out expected) && String.Equals(expected,previous,StringComparison.OrdinalIgnoreCase));
                 }
                 plan.Add(new Change{Path=pair.Key,OldHash=previous,NewHash=pair.Value,Existed=exists});
@@ -136,15 +159,21 @@ internal static class PackageUpdate {
                     plan.Add(new Change{Path=pair.Key,OldHash=pair.Value,Existed=true});
                 }
             }
-            work=Path.Combine(root,".civ6-update-"+Guid.NewGuid().ToString("N"));
+            // Publish a pending directory only after its first durable journal.
+            var id=Guid.NewGuid().ToString("N");
+            work=Path.Combine(root,".civ6-stage-"+id);
             Need(!Directory.Exists(work));Directory.CreateDirectory(work);
-            journal=new Journal{State="prepared",Changes=plan,Directories=new List<string>()};
+            journal=new Journal{State="prepared",Changes=plan,Directories=new List<string>(),Started=0};
             try{
                 foreach(var change in plan.Where(x=>x.NewHash!=null)){
                     var incoming=At(Path.Combine(work,"new"),change.Path);Directory.CreateDirectory(Path.GetDirectoryName(incoming));
                     File.Copy(At(package.Directory,change.Path),incoming,false);Need(UpdateAgent.HashFile(incoming)==change.NewHash);
+                    if(!change.Existed)change.NewFileId=Identity(incoming);
                 }
                 Save();
+                var pending=Path.Combine(root,".civ6-update-"+id);
+                Directory.Move(work,pending);
+                work=pending;
             }catch{Cleanup();throw;}
         }
         Transaction(string targetRoot,string existing,Journal state) {root=targetRoot;work=existing;journal=state;}
@@ -162,50 +191,87 @@ internal static class PackageUpdate {
             while(missing.Count>0){p=missing.Pop();Plain(p);Directory.CreateDirectory(p);journal.Directories.Add(p);Save();}
         }
         internal void Install(Action<int> step) {
-            journal.State="installing";Save();int index=0;
+            journal.State="installing";int index=0;
             foreach(var change in journal.Changes){
                 var path=At(root,change.Path);var backup=At(Path.Combine(work,"old"),change.Path);
                 Need(change.Existed?File.Exists(path) && UpdateAgent.HashFile(path)==change.OldHash:!File.Exists(path) && !Directory.Exists(path));
                 Parents(path);Directory.CreateDirectory(Path.GetDirectoryName(backup));
+                journal.Started=++index;
+                Save();
                 if(change.NewHash==null)File.Move(path,backup);
                 else{
                     var incoming=At(Path.Combine(work,"new"),change.Path);
-                    if(change.Existed)File.Replace(incoming,path,backup,false);else File.Move(incoming,path);
+                    if(change.Existed)File.Replace(incoming,path,backup,false);
+                    else{
+                        Need(Identity(incoming)==change.NewFileId);
+                        File.Move(incoming,path);
+                        Need(Identity(path)==change.NewFileId);
+                    }
                     Need(UpdateAgent.HashFile(path)==change.NewHash);
                 }
-                if(step!=null)step(++index);
+                if(step!=null)step(index);
             }
             journal.State="installed";Save();
         }
         internal void Commit() {journal.State="committed";Save();committed=true;}
-        internal void RevertCommitted() {committed=false;Rollback();}
+        internal void RevertCommitted() {
+            if(committed){journal.State="rollback-required";Save();committed=false;}
+            Rollback();
+        }
         internal void Rollback() {
             if(committed || rolledBack)return;
             bool complete=true;
-            foreach(var change in journal.Changes.AsEnumerable().Reverse())try{
+            int count=journal.Started ?? (journal.State=="prepared"?0:journal.Changes.Count);
+            foreach(var change in journal.Changes.Take(count).Reverse())try{
                 var path=At(root,change.Path);var backup=At(Path.Combine(work,"old"),change.Path);
-                if(File.Exists(backup)){
-                    Need(UpdateAgent.HashFile(backup)==change.OldHash);
-                    if(File.Exists(path)){
-                        var current=UpdateAgent.HashFile(path);Need(current==change.NewHash || current==change.OldHash);
-                        if(current==change.OldHash)File.Delete(backup);else File.Replace(backup,path,null,false);
-                    }else File.Move(backup,path);
-                }else if(!change.Existed && File.Exists(path)){
-                    Need(UpdateAgent.HashFile(path)==change.NewHash);File.Delete(path);
+                if(change.Existed){
+                    if(File.Exists(backup)){
+                        Need(UpdateAgent.HashFile(backup)==change.OldHash);
+                        if(File.Exists(path)){
+                            var current=UpdateAgent.HashFile(path);Need(current==change.NewHash || current==change.OldHash);
+                            if(current!=change.OldHash)File.Replace(backup,path,null,false);
+                        }else File.Move(backup,path);
+                    }
+                    // No backup can mean a previous recovery already finished this step.
+                    Need(File.Exists(path) && UpdateAgent.HashFile(path)==change.OldHash);
+                }else{
+                    var incoming=At(Path.Combine(work,"new"),change.Path);
+                    if(File.Exists(incoming))continue; // Never moved, or already undone.
+                    Need(!Directory.Exists(path));
+                    if(!File.Exists(path))continue;
+                    Need(UpdateAgent.HashFile(path)==change.NewHash);
+                    if(!journal.Started.HasValue && change.NewFileId==null){
+                        // Old helpers did not record file IDs. Keep the bytes
+                        // outside cleanup instead of permanently deleting them.
+                        var id=Path.GetFileName(work).Substring(".civ6-update-".Length);
+                        var preserved=At(Path.Combine(root,".civ6-preserved-"+id),change.Path);
+                        Directory.CreateDirectory(Path.GetDirectoryName(preserved));
+                        File.Move(path,preserved);
+                        continue;
+                    }
+                    Need(change.NewFileId!=null && Identity(path)==change.NewFileId);
+                    File.Move(path,incoming);
+                    if(Identity(incoming)!=change.NewFileId || UpdateAgent.HashFile(incoming)!=change.NewHash){
+                        File.Move(incoming,path);
+                        throw new IOException("file changed during recovery");
+                    }
                 }
             }catch{complete=false;}
             foreach(var dir in journal.Directories.AsEnumerable().Reverse())try{if(Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any())Directory.Delete(dir);}catch{complete=false;}
             if(!complete){journal.State="rollback-required";Save();throw new IOException("update rollback requires recovery; backups retained");}
+            journal.State="rolled-back";Save();
             rolledBack=true;Cleanup();
         }
         void Cleanup() {
             // Delete only this transaction's staging tree, never a user directory.
-            Plain(work);Need(Path.GetDirectoryName(work)==root && Regex.IsMatch(Path.GetFileName(work),@"\A\.civ6-update-[0-9a-f]{32}\z"));
+            Plain(work);Need(Path.GetDirectoryName(work)==root && Regex.IsMatch(Path.GetFileName(work),@"\A\.civ6-(update|stage)-[0-9a-f]{32}\z"));
             if(!Directory.Exists(work))return;
-            foreach(var item in Directory.EnumerateFileSystemEntries(work,"*",SearchOption.AllDirectories))Plain(item);
-            foreach(var file in Directory.GetFiles(work,"*",SearchOption.AllDirectories))File.Delete(file);
-            foreach(var dir in Directory.GetDirectories(work,"*",SearchOption.AllDirectories).OrderByDescending(x=>x.Length))Directory.Delete(dir);
-            Directory.Delete(work);
+            var done=Path.Combine(root,".civ6-finished-"+Guid.NewGuid().ToString("N"));
+            Directory.Move(work,done);
+            foreach(var item in Directory.EnumerateFileSystemEntries(done,"*",SearchOption.AllDirectories))Plain(item);
+            foreach(var file in Directory.GetFiles(done,"*",SearchOption.AllDirectories))File.Delete(file);
+            foreach(var dir in Directory.GetDirectories(done,"*",SearchOption.AllDirectories).OrderByDescending(x=>x.Length))Directory.Delete(dir);
+            Directory.Delete(done);
         }
         public void Dispose(){
             if(!committed && !rolledBack)Rollback();
@@ -213,19 +279,41 @@ internal static class PackageUpdate {
         }
         internal static void Recover(string targetRoot,string pending) {
             var root=Path.GetFullPath(targetRoot);var work=Path.GetFullPath(pending);Plain(work);
-            Need(Path.GetDirectoryName(work)==root && Regex.IsMatch(Path.GetFileName(work),@"\A\.civ6-update-[0-9a-f]{32}\z"));
-            var file=Path.Combine(work,"journal.json");Need(new FileInfo(file).Length<=2*1024*1024);
+            Need(Path.GetDirectoryName(work)==root && IsTransactionName(Path.GetFileName(work)));
+            var file=Path.Combine(work,"journal.json");Plain(file);
+            Need(new FileInfo(file).Length<=2*1024*1024);
             var journal=new JavaScriptSerializer().Deserialize<Journal>(File.ReadAllText(file,Utf8));
-            Need(journal!=null && journal.Changes!=null && journal.Changes.Count<=4096 && journal.Directories!=null);
+            Need(journal!=null && journal.Changes!=null && journal.Changes.Count<=8192 && journal.Directories!=null);
+            Need(new[]{"prepared","installing","installed","rollback-required","committed","rolled-back"}.Contains(journal.State));
+            Need(!journal.Started.HasValue || (journal.Started>=0 && journal.Started<=journal.Changes.Count));
             var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach(var c in journal.Changes)Need(Managed(c.Path) && names.Add(c.Path) && (!c.Existed || Hex(c.OldHash)) && (c.NewHash==null || Hex(c.NewHash)));
-            foreach(var dir in journal.Directories)Need(Path.GetFullPath(dir).StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase));
+            foreach(var dir in journal.Directories){
+                Need(Path.GetFullPath(dir).StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase));
+                Plain(dir);
+            }
             var transaction=new Transaction(root,work,journal);
-            if(journal.State=="committed"){transaction.committed=true;transaction.Cleanup();}else transaction.Rollback();
+            if(journal.State=="committed" || journal.State=="rolled-back")transaction.Cleanup();
+            else transaction.Rollback();
         }
     }
-    internal static void RecoverAll(string root) {
+    internal static string[] Pending(string root) {
+        return Directory.GetDirectories(root,".civ6-update-*")
+            .Where(work=>IsTransactionName(Path.GetFileName(work))).ToArray();
+    }
+    internal static int RecoverAll(string root) {
         Plain(root);
-        foreach(var work in Directory.GetDirectories(root,".civ6-update-*"))Transaction.Recover(root,work);
+        int count=0;
+        foreach(var work in Pending(root)){
+            Plain(work);
+            // 1.2.2 could be interrupted while staging or deleting an already
+            // finished transaction. Preserve all bytes, never guess a rollback.
+            var file=Path.Combine(work,"journal.json");
+            if(!File.Exists(file) && !Directory.EnumerateFileSystemEntries(work,"journal.json").Any()){
+                Directory.Move(work,Path.Combine(root,".civ6-preserved-"+Guid.NewGuid().ToString("N")));
+            }else Transaction.Recover(root,work);
+            ++count;
+        }
+        return count;
     }
 }

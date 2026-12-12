@@ -207,6 +207,8 @@ $testArgs = @($commonCompilerArgs) + @(
     $objects['SteamDiscovery']
     $objects['FeedbackFile']
     $objects['Logger']
+    $objects['UpdateFlow']
+    'bcrypt.lib'
     'shell32.lib'
     '/link'
 ) + $libraryArgs

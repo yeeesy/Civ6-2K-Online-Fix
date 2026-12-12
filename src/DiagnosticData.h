@@ -172,6 +172,7 @@ inline bool ParseFileDigest(std::wstring_view hex,std::array<std::uint8_t,32>& o
 struct SessionDiagnostics {
     std::vector<FileObservation> gameFiles;
     bool available = false;
+    bool steamLaunchAttempted = false;
     std::uint64_t elapsedMs = 0;
     std::array<std::uint64_t, 8> phaseMs{};
     int lastActivePhase = 0;
@@ -207,6 +208,13 @@ struct SessionDiagnostics {
     std::size_t eventCount = 0;
     std::uint64_t omittedEvents = 0;
     std::uint64_t omittedTail = 0;
+
+    bool CanConcludeNoInterception() const noexcept {
+        // Null service objects are normal during startup. A failed read, even
+        // one followed by a good sample, leaves a gap in the observation.
+        return CompleteSample(latest) && !firstInterceptionAtMs && lastGoodCounter == 0 &&
+               counter.values == samples && discovery.failures == 0 && sso.failures == 0;
+    }
 
     static bool SameField(const FieldRead& a, const FieldRead& b) noexcept {
         return a.quality == b.quality && a.error == b.error;

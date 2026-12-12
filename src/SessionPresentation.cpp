@@ -232,15 +232,15 @@ SessionPresentation PresentSessionResult(SessionResult result) {
                 PresentationTone::Neutral, false, false};
     case SessionResult::Fixed:
         return {L"2K 在线初始化已修复",
-                L"已拦截目标异常解锁，Discovery 与 SSO 均已就绪。修复已完成，无需保持工具窗口；现在可以关闭窗口继续游戏。轻量保护会保留在当前游戏进程中，并在游戏退出时自动消失。",
+                L"已拦截目标异常解锁，Discovery 与 SSO 均已就绪。现在可以关闭窗口继续游戏。保护代码占用的内存会在游戏退出时回收。",
                 PresentationTone::Success, true, false};
     case SessionResult::OnlineWithoutIntervention:
         return {L"2K 已自然上线",
-                L"本轮没有观察到需要拦截的异常。无需保持工具窗口，现在可以关闭窗口继续游戏；保护会在游戏退出时自动消失。",
+                L"本轮没有观察到需要拦截的异常。现在可以关闭窗口继续游戏。保护代码占用的内存随游戏退出回收。",
                 PresentationTone::Success, true, false};
     case SessionResult::MonitorTimedOutHookKept:
         return {L"状态确认超时",
-                L"限定时间内未确认 2K 同时就绪，不等于已判定修复失败或数据库损坏。高频监控已停止，Hook Guard 保留到游戏退出；现在可关闭窗口。请复制脱敏诊断反馈，并补充游戏内实际状态；需要重试时请先自行退出游戏。",
+                L"限定时间内未确认 2K 同时就绪。高频监控已停止，保护代码占用的内存随游戏退出回收。请查看游戏内实际状态，需要重试时请先自行退出游戏。",
                 PresentationTone::Warning, true, true};
     case SessionResult::CandidateDetectedReadOnly:
         return {L"识别到只读候选构建",
@@ -335,7 +335,7 @@ SessionPresentation PresentSessionResult(SessionResult result) {
                 PresentationTone::Error, true, false};
     case SessionResult::TargetWaitFailedHookKept:
         return {L"无法确认游戏进程状态",
-                L"为避免错误恢复或释放，Hook Guard 保留到游戏实际退出；请查看日志。",
+                L"已停止监控，未尝试撤销入口或释放保护代码，请查看日志。",
                 PresentationTone::Error, true, false};
     }
     return {L"未知结果", L"请查看结构化日志。", PresentationTone::Error,
@@ -478,8 +478,8 @@ std::wstring BuildShareableDiagnostic(
          << L"状态：" << presentation.headline << L"\r\n"
          << L"说明：" << presentation.detail << L"\r\n"
          << L"启动模式："
-         << (steamLaunchRequested ? L"已请求 Steam 默认项"
-                                  : L"仅监听（推荐）")
+         << (status.diagnostics.steamLaunchAttempted ? L"已请求 Steam 默认项"
+             : steamLaunchRequested ? L"已选择 Steam 默认项，尚未发出请求" : L"仅监听（推荐）")
          << L"\r\n";
     if (status.profile != nullptr) {
         text << L"渲染器：" << RendererName(status.profile->renderer) << L"\r\n"

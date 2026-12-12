@@ -8,7 +8,9 @@
 
 ## 当前版本
 
-**1.2.2** 补齐完整发行目录更新与失败回退，保留用户配置、日志和反馈；已有 1.2.1、1.2.0 可直接在工具中检查更新。沿用 1.2.1 的游戏自动兼容检查，Windows Steam 版《文明 VI》`1.0.12.74` 的 DX11、DX12 已完成实测，并保留旧构建支持。从 [Releases](https://github.com/yeeesy/Civ6-2K-Online-Fix/releases) 下载 ZIP。感谢 [TUcookie 的前期适配贡献](https://github.com/yeeesy/Civ6-2K-Online-Fix/pull/2)。
+**1.2.3** 改进更新中断恢复、文件冲突保护和超时判定。已有 1.2.0 至 1.2.2 用户可在工具中检查更新。首次使用请从 [Releases](https://github.com/yeeesy/Civ6-2K-Online-Fix/releases) 下载 ZIP。详见 [1.2.3 更新说明](docs/RELEASE_NOTES_1.2.3.md)。
+
+沿用 1.2.1 的游戏兼容检查和已实测的 Windows Steam 版《文明 VI》`1.0.12.74` DX11、DX12 支持，并保留旧构建支持。感谢 [TUcookie 的前期适配贡献](https://github.com/yeeesy/Civ6-2K-Online-Fix/pull/2)。
 
 | 渲染器 | 状态 | 工具行为 |
 | --- | --- | --- |
@@ -57,7 +59,9 @@ Civ6_2K_Online_Fix.exe --self-test          纯离线自检
 
 从 **1.2.2** 起，工具内更新会同步主程序、文档、源码、构建信息和校验清单；升级 1.2.0、1.2.1 时由新版首次启动接续完成。安装、自检或启动确认失败会回退整套发行文件。用户配置、日志、反馈与额外文件保留；用户修改过的发行文件或路径冲突会阻止更新，避免覆盖个人内容。已使用目录可运行 `verify_hashes.ps1 -AllowAdditionalFiles` 核验清单内所有文件；新解压包默认仍检查完整文件集合。
 
-`1.1.0` 的增强诊断提供读取质量、相对时间线和超时分类，详见 [脱敏诊断与超时反馈](docs/DIAGNOSTICS.md)。旧版 `1.0.0` 仍采用简要报告格式，请以报告中的诊断格式为准。超时只表示未在期限内确认同时就绪，不等于数据库损坏；不要因此直接删除 SQLite 文件。
+**更新中断时**，请先关闭占用发行文件的程序，再打开工具的图形界面。1.2.3 会保留缺少记录的旧事务目录，名称以 `.civ6-preserved-` 开头。请核对其中的文件。若旧版无法启动或恢复持续失败，请将官方 ZIP 解压到新文件夹，保留原目录和备份。无界面模式遇到更新进行中或待恢复时会返回退出码 9。
+
+详见 [脱敏诊断与超时反馈](docs/DIAGNOSTICS.md)。超时只表示未在期限内确认同时就绪，不等于数据库损坏；不要因此直接删除 SQLite 文件。
 
 ## 安全与隐私
 
@@ -88,4 +92,4 @@ Civ6_2K_Online_Fix.exe --self-test          纯离线自检
 
 ## English summary
 
-Civ6 2K Online Fix is an unofficial Windows helper for a specific local initialization failure in the Steam version of Civilization VI. Version 1.2.2 updates the complete distribution with rollback and preserves user data. It retains structural game compatibility checks and tested DX11/DX12 support for 1.0.12.74 and earlier supported builds. See the [project and releases](https://github.com/yeeesy/Civ6-2K-Online-Fix).
+Civ6 2K Online Fix is an unofficial Windows helper for a specific local initialization failure in the Steam version of Civilization VI. Version 1.2.3 improves interrupted update recovery, protection of user files and timeout reporting. It retains the existing DX11/DX12 support for 1.0.12.74 and earlier supported builds. See the [project and releases](https://github.com/yeeesy/Civ6-2K-Online-Fix).

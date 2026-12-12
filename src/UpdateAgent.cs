@@ -7,6 +7,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -144,6 +145,21 @@ internal static class UpdateAgent {
         return Process.Start(new ProcessStartInfo(target,args){WorkingDirectory=Path.GetDirectoryName(target),
             UseShellExecute=false,CreateNoWindow=hidden,WindowStyle=hidden?ProcessWindowStyle.Hidden:ProcessWindowStyle.Normal});
     }
+    // Match the native launcher's session-wide single-instance scope. Keep
+    // the marker alive across parent exit, self-test and the UI handshake.
+    internal static EventWaitHandle BeginUpdate(string name=@"Local\Civ6Fix-UpdateActive") {
+        bool created;
+        var active=new EventWaitHandle(false,EventResetMode.ManualReset,name,out created);
+        if(!created){active.Dispose();throw new IOException("another update is active");}
+        return active;
+    }
+    static void RestartWithNotice(string target,string notice) {
+        var si=new ProcessStartInfo(target,"--watch-only"){WorkingDirectory=Path.GetDirectoryName(target),UseShellExecute=false};
+        si.EnvironmentVariables["CIV6FIX_UPDATE_NOTICE"]=notice;
+        using(var child=Process.Start(si)){Require(child!=null);}
+    }
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    static extern int MessageBoxW(IntPtr window,string text,string caption,uint type);
     static void TestExe(string exe) {
         using(var child=Run(exe,"--self-test",true)){
             Require(child!=null);
@@ -202,23 +218,27 @@ internal static class UpdateAgent {
         string old=HashFile(target);bool parentExited=false;
         var package=PackageUpdate.StageZip(Staged("bundle.zip"),Staged("apply-files-"+Guid.NewGuid().ToString("N")),m);
         try {
-            using(var parent=Process.GetProcessById(pid)){
-                Require(parent.StartTime.ToUniversalTime().ToFileTimeUtc()==creation &&
-                        Same(Path.GetFullPath(parent.MainModule.FileName),target));
-                File.WriteAllText(Staged("armed"),"ready",Utf8);
-                Require(parent.WaitForExit(60000));parentExited=true;
-            }
-            Require(Same(HashFile(target),old));
-            PackageUpdate.RecoverAll(Path.GetDirectoryName(target));
-            using(var transaction=new PackageUpdate.Transaction(Path.GetDirectoryName(target),package,false)){
-                try{
-                    transaction.Install(null);Require(PackageUpdate.Installed(Path.GetDirectoryName(target),package));
-                    TestExe(target);RestartVerified(target,transaction.Commit);
-                }catch{transaction.RevertCommitted();throw;}
+            using(BeginUpdate()){
+                using(var parent=Process.GetProcessById(pid)){
+                    Require(parent.StartTime.ToUniversalTime().ToFileTimeUtc()==creation &&
+                            Same(Path.GetFullPath(parent.MainModule.FileName),target));
+                    File.WriteAllText(Staged("armed"),"ready",Utf8);
+                    Require(parent.WaitForExit(60000));parentExited=true;
+                }
+                PackageUpdate.RecoverAll(Path.GetDirectoryName(target));
+                Require(Same(HashFile(target),old));
+                using(var transaction=new PackageUpdate.Transaction(Path.GetDirectoryName(target),package,false)){
+                    try{
+                        transaction.Install(null);Require(PackageUpdate.Installed(Path.GetDirectoryName(target),package));
+                        TestExe(target);RestartVerified(target,transaction.Commit);
+                    }catch{transaction.RevertCommitted();throw;}
+                }
             }
         } catch {
             if(parentExited && File.Exists(target) && Same(HashFile(target),old)){
-                using(var child=Run(target,"--watch-only",false)){}
+                RestartWithNotice(target,"failed");
+            }else if(parentExited){
+                MessageBoxW(IntPtr.Zero,"更新未完成。请保留安装目录和备份，解除文件占用后重新打开工具。","Civ6 2K Online Fix",0x30);
             }
             throw;
         }
@@ -247,8 +267,12 @@ internal static class UpdateAgent {
             Require(parent.StartTime.ToUniversalTime().ToFileTimeUtc()==creation && Same(parent.MainModule.FileName,target));
             var package=FindAuthenticatedPackage(target,ProductVersion(target));var root=Path.GetDirectoryName(target);
             PackageUpdate.Transaction transaction=null;
+            EventWaitHandle active=null;
             try{
                 if(!PackageUpdate.Installed(root,package)){
+                    // Only the legacy EXE-only updater needs a companion install.
+                    // Never recover a modern install that is still awaiting us.
+                    active=BeginUpdate();
                     PackageUpdate.RecoverAll(root);
                     transaction=new PackageUpdate.Transaction(root,package,true);
                     transaction.Install(delegate{Require(!parent.HasExited);});
@@ -259,17 +283,27 @@ internal static class UpdateAgent {
                 var watch=Stopwatch.StartNew();
                 while(!commit.WaitOne(50))Require(!parent.HasExited && watch.Elapsed.TotalSeconds<20);
             }catch{if(transaction!=null)transaction.RevertCommitted();throw;}
-            finally{if(transaction!=null)transaction.Dispose();}
+            finally{using(active){if(transaction!=null)transaction.Dispose();}}
         }
     }
     static void Recover(string target,int pid,long creation) {
-        using(var parent=Process.GetProcessById(pid)){
-            Require(parent.StartTime.ToUniversalTime().ToFileTimeUtc()==creation && Same(parent.MainModule.FileName,target));
-            File.WriteAllText(Staged("armed"),"recovery",Utf8);
-            Require(parent.WaitForExit(60000));
+        var root=Path.GetDirectoryName(target);
+        try{
+            using(BeginUpdate()){
+                if(!PackageUpdate.Pending(root).Any())return;
+                using(var parent=Process.GetProcessById(pid)){
+                    Require(parent.StartTime.ToUniversalTime().ToFileTimeUtc()==creation && Same(parent.MainModule.FileName,target));
+                    File.WriteAllText(Staged("armed"),"recovery",Utf8);
+                    Require(parent.WaitForExit(60000));
+                }
+                Require(PackageUpdate.RecoverAll(root)>0 && !PackageUpdate.Pending(root).Any());
+                TestExe(target);
+            }
+            RestartWithNotice(target,"recovered");
+        }catch{
+            MessageBoxW(IntPtr.Zero,"更新恢复未完成。请保留原目录及备份，解除文件占用后重试。若仍失败，请将官方 ZIP 解压到新目录使用。","Civ6 2K Online Fix",0x30);
+            throw;
         }
-        PackageUpdate.RecoverAll(Path.GetDirectoryName(target));TestExe(target);
-        using(var child=Run(target,"--watch-only",false)){}
     }
     public static int Main(string[] args){
         try {

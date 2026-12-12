@@ -227,6 +227,13 @@ public:
                                           : std::string("false")) +
                 ",\"win32\":" + std::to_string(GetLastError()));
         if(!CompleteUpdateHandoff()){DestroyWindow(window_);return false;}
+        wchar_t notice[16]{};
+        GetEnvironmentVariableW(L"CIV6FIX_UPDATE_NOTICE",notice,16);
+        SetEnvironmentVariableW(L"CIV6FIX_UPDATE_NOTICE",nullptr);
+        if (std::wstring_view(notice)==L"failed")
+            SetWindowTextW(safety_,L"更新未安装，已重开原版本。请检查发行文件是否被修改或占用。");
+        else if (std::wstring_view(notice)==L"recovered")
+            SetWindowTextW(safety_,L"已处理上次中断的更新。若存在 .civ6-preserved- 目录，请保留并核对其中的文件。");
         StartSession();
         BeginUpdateCheck(false);
         return true;

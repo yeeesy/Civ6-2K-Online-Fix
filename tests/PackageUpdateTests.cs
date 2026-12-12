@@ -59,6 +59,75 @@ internal static class PackageUpdateTests {
         try{interrupted.Install(n=>{if(n==3)throw new IOException("simulated interruption");});}catch(IOException){}
         PackageUpdate.Transaction.Recover(target,pending);
         Check(Same(snapshot,Hashes(target)),"persisted transaction journal can recover an interrupted partial installation");
+        foreach(var content in new[]{"new source","personal file"}){
+            target=fixture();
+            using(var tx=new PackageUpdate.Transaction(target,package,false)){
+                Write(target,"source/src/new.h",content);
+                Check(Reject(()=>tx.Install(null)),"late collision stops installation");
+                tx.Rollback();
+            }
+            PackageUpdate.RecoverAll(target);
+            var added=Path.Combine(target,"source/src/new.h");
+            Check(File.Exists(added) && File.ReadAllText(added)==content,
+                  "rollback leaves late user files alone even with an identical digest");
+        }
+        target=fixture();Write(target,UpdateAgent.Exe,"modified launcher");snapshot=Hashes(target);
+        Check(Reject(()=>{using(var tx=new PackageUpdate.Transaction(target,package,false))tx.Install(null);}) &&
+              Same(snapshot,Hashes(target)),"normal updates check the previous launcher against the installed manifest");
+        target=fixture();snapshot=Hashes(target);
+        interrupted=new PackageUpdate.Transaction(target,package,false);
+        try{interrupted.Install(n=>{if(n==1)throw new IOException();});}catch(IOException){}
+        var backup=Path.Combine(interrupted.Work,"old","README.md");
+        var saved=Path.Combine(area,"saved.md");
+        File.Move(backup,saved);
+        Check(Reject(()=>PackageUpdate.RecoverAll(target)) && File.Exists(Path.Combine(interrupted.Work,"journal.json")),
+              "missing old bytes keep recovery pending instead of accepting a mixed release");
+        File.Move(saved,backup);PackageUpdate.RecoverAll(target);
+        Check(Same(snapshot,Hashes(target)),"recovery finishes when the missing backup becomes available");
+        target=fixture();
+        interrupted=new PackageUpdate.Transaction(target,package,false);interrupted.Install(null);
+        var newPath=Path.Combine(target,"source/src/new.h");
+        File.Move(newPath,Path.Combine(area,"installed.h"));Write(target,"source/src/new.h","new source");
+        Check(Reject(()=>PackageUpdate.RecoverAll(target)) && File.Exists(newPath),
+              "a different file with identical bytes is never removed during recovery");
+        File.Move(newPath,Path.Combine(area,"user.h"));PackageUpdate.RecoverAll(target);
+        target=fixture();
+        var orphan=".civ6-update-"+Guid.NewGuid().ToString("N");
+        Write(target,orphan+"/new/README.md","staging");
+        Write(target,".civ6-update-notes.txt","user notes");
+        Write(target,".civ6-update-extra/notes.txt","more notes");
+        Check(PackageUpdate.Pending(target).Length==1,"only exact recovery directory names are considered pending");
+        PackageUpdate.RecoverAll(target);PackageUpdate.RecoverAll(target);
+        Check(!Directory.Exists(Path.Combine(target,orphan)) &&
+              File.Exists(Path.Combine(target,".civ6-update-notes.txt")) &&
+              File.Exists(Path.Combine(target,".civ6-update-extra/notes.txt")) &&
+              Directory.GetDirectories(target,".civ6-preserved-*").Length==1,
+              "missing journals are preserved outside the recovery scan and unrelated names are ignored");
+        target=fixture();
+        var committed=new PackageUpdate.Transaction(target,package,false);
+        committed.Install(null);committed.Commit();
+        using(var busy=File.Open(Path.Combine(committed.Work,"old","README.md"),FileMode.Open,FileAccess.Read,FileShare.None)){
+            committed.Dispose();
+            Check(!Directory.Exists(committed.Work) || File.Exists(Path.Combine(committed.Work,"journal.json")),
+                  "blocked cleanup never strands a transaction without a journal");
+        }
+        PackageUpdate.RecoverAll(target);
+        Check(PackageUpdate.Installed(target,package),"recovery keeps the committed release after cleanup contention");
+        target=fixture();
+        interrupted=new PackageUpdate.Transaction(target,package,false);
+        interrupted.Install(null);
+        var record=Path.Combine(interrupted.Work,"journal.json");
+        var serializer=new System.Web.Script.Serialization.JavaScriptSerializer();
+        var legacy=serializer.Deserialize<PackageUpdate.Journal>(File.ReadAllText(record));
+        legacy.Started=null;
+        foreach(var c in legacy.Changes)c.NewFileId=null;
+        File.WriteAllText(record,serializer.Serialize(legacy),new UTF8Encoding(false));
+        PackageUpdate.RecoverAll(target);
+        var kept=Directory.GetDirectories(target,".civ6-preserved-*").Single();
+        Check(File.ReadAllText(Path.Combine(kept,"source/src/new.h"))=="new source" &&
+              File.ReadAllText(Path.Combine(target,UpdateAgent.Exe))=="old exe" &&
+              PackageUpdate.Pending(target).Length==0,
+              "older journals without file identity keep ambiguous additions outside cleanup");
         target=fixture();Write(target,UpdateAgent.Exe,"new exe");
         using(var tx=new PackageUpdate.Transaction(target,package,true)){tx.Install(null);tx.Commit();}
         Check(PackageUpdate.Installed(target,package),"legacy EXE-only handoff completes the remaining distribution files");

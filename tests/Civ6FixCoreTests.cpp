@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iterator>
 #include "SteamDiscovery.h"
+#include "UpdateFlow.h"
 #include "CompatibilityProbeTests.h"
 
 #include <cstdint>
@@ -291,6 +292,21 @@ void TestFailureBoundaries(TestRunner& tests) {
     if (!first.empty()) std::filesystem::remove(first,ec);
     if (!second.empty()) std::filesystem::remove(second,ec);
     std::filesystem::remove(tmp/"feedback",ec); std::filesystem::remove(tmp,ec);
+}
+
+void TestUpdateStartup(TestRunner& tests) {
+    namespace fs=std::filesystem;
+    const auto tmp=fs::temp_directory_path() /
+        ("civ6-startup-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    if(!fs::create_directory(tmp)){tests.Expect(false,"exclusive update fixture");return;}
+    const auto pending=tmp/(".civ6-update-"+std::string(32,'a'));
+    const auto unrelated=tmp/".civ6-update-notes";
+    fs::create_directory(unrelated);
+    {std::ofstream file(pending);file<<"notes";}
+    tests.Expect(!civ6fix::HasPendingTransaction(tmp),"unrelated folders and exact-name ordinary files do not trigger GUI recovery");
+    fs::remove(pending);fs::create_directory(pending);
+    tests.Expect(civ6fix::HasPendingTransaction(tmp),"a real transaction directory blocks unattended startup");
+    fs::remove(pending);fs::remove(unrelated);fs::remove(tmp);
 }
 
 void TestDetailedDiagnostics(TestRunner& tests) {
@@ -714,6 +730,57 @@ void TestDiscoveryAndPresentation(TestRunner& tests) {
 void TestAutomaticCompatibility(TestRunner& tests) {
     compatibility_test::Run(tests);
     {
+        using namespace civ6fix;
+        for (int scenario=0;scenario<5;++scenario) {
+            std::vector<std::string> order;
+            ListenerOrderPlatform platform(order);
+            CapturingObserver observer;
+            auto profile = std::make_shared<BuildProfile>(kDx12Profile);
+            profile->supportState = SupportState::CompatibleProbe;
+            platform.profileOwner=profile;
+            platform.targetProfile=profile.get();
+            platform.targetRunState=TargetRunState::Running;
+            platform.installOutcome=GuardInstallOutcome::Installed;
+            platform.cleanupOutcome=HookCleanupOutcome::RestoreOwnedAndRetainAllocation;
+            MonitorSample early{true,0,2,2};
+            if (scenario==0) early.counter={ReadQuality::ValueReadFailed,299};
+            if (scenario==1) early.discovery={ReadQuality::PointerReadFailed,299};
+            if (scenario==2) early.sso={ReadQuality::ValueReadFailed,299};
+            if (scenario==3) early.skippedInvalidUnlocks=1;
+            if (scenario==4) early.discovery={ReadQuality::NotCreated,0};
+            platform.monitorSamples.assign(32,early);
+            platform.monitorSamples.emplace_back(true,0,2,2);
+            SessionOptions options; options.monitorTimeoutMs=100;
+            FixSession session(platform,observer,options);
+            const auto result=session.Run();
+            tests.Expect(observer.last.diagnostics.samples==33 &&
+                         (scenario==4 ? result==SessionResult::UnsupportedAfterProbeRestored && platform.restoreCalls==1
+                                      : result==SessionResult::MonitorTimedOutHookKept && platform.restoreCalls==0),
+                         "probe timeout preserves prior read errors and interventions but permits early absent objects");
+        }
+        SessionStatus status;
+        status.phase=SessionPhase::Completed;
+        status.result=SessionResult::MonitorTimedOutHookKept;
+        status.diagnostics.available=true;
+        status.diagnostics.guardInstalled=true;
+        status.diagnostics.finalOwnership=IatOwnership::ForeignOwner;
+        const auto report=BuildShareableDiagnostic(L"test",status,false);
+        tests.Expect(report.find(L"指向其他目标")!=report.npos && report.find(L"Hook Guard 保留到游戏退出")==report.npos,
+                     "timeout feedback distinguishes entry ownership from retained allocation");
+        for (const bool cancel : {false,true}) {
+            std::vector<std::string> order;
+            ListenerOrderPlatform platform(order);
+            CapturingObserver observer;
+            SessionOptions options; options.launchViaSteam=true;
+            FixSession session(platform,observer,options);
+            if(cancel)session.RequestStopBeforeWrite();
+            session.Run();
+            const auto text=BuildShareableDiagnostic(L"test",observer.last,true);
+            tests.Expect(order.empty()==cancel && (text.find(L"已请求 Steam 默认项")==text.npos)==cancel,
+                         "feedback reports an actual launch request only after the platform call");
+        }
+    }
+    {
         std::vector<std::string> order;
         ListenerOrderPlatform platform(order);
         CapturingObserver observer;
@@ -786,6 +853,7 @@ void TestAutomaticCompatibility(TestRunner& tests) {
 
 int main() {
     TestRunner tests;
+    TestUpdateStartup(tests);
     TestAutomaticCompatibility(tests);
     TestFailureBoundaries(tests);
     TestDetailedDiagnostics(tests);

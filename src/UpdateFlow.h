@@ -1,9 +1,14 @@
 #pragma once
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <filesystem>
 #include <string>
 
 namespace civ6fix {
+bool UpdateBlocksStartup(bool headless);
+bool HasPendingTransaction(const std::filesystem::path& root);
 bool CompleteUpdateHandoff();
 enum class UpdateEvent { None, Current, Available, Downloaded, Armed, Failed };
 class UpdateFlow {
