@@ -97,5 +97,34 @@ template <class Tests> void Run(Tests& tests) {
     tests.Expect(civ6fix::MatchesMutexRuntime(runtime),"compatible system mutex layout is recognized");
     runtime[6]=0x50;
     tests.Expect(!civ6fix::MatchesMutexRuntime(runtime),"changed mutex count ABI cannot enable compatibility writes");
+    const std::array<std::uint8_t,34> decRuntime{
+        0x48,0x83,0xec,0x28,0xff,0x49,0x4c,0x75,0x11,
+        0xc7,0x41,0x48,0xff,0xff,0xff,0xff,0x48,0x83,0xc1,0x10,0xff,0x15,
+        0,0,0,0,0x33,0xc0,0x48,0x83,0xc4,0x28,0xc3,0xcc};
+    tests.Expect(civ6fix::MatchesMutexRuntime(decRuntime),
+                 "system mutex decrement encoding is recognized without changing the ABI");
+    const auto exactContract = [&](const auto& valid, std::size_t displacement,
+                                   std::size_t functionSize) {
+        bool rejectsMutations = true;
+        bool acceptsRelocations = true;
+        for (std::size_t i = 0; i < valid.size(); ++i) {
+            for (unsigned bit = 0; bit < 8; ++bit) {
+                auto changed = valid;
+                changed[i] ^= static_cast<std::uint8_t>(1U << bit);
+                const bool matches = civ6fix::MatchesMutexRuntime(changed);
+                if ((i >= displacement && i < displacement + 4) || i >= functionSize)
+                    acceptsRelocations = acceptsRelocations && matches;
+                else
+                    rejectsMutations = rejectsMutations && !matches;
+            }
+        }
+        tests.Expect(rejectsMutations,
+                     "every fixed runtime instruction bit is checked including offsets branch and return");
+        tests.Expect(acceptsRelocations,
+                     "only the runtime call displacement and bytes after return may vary");
+    };
+    runtime[6]=0x4c;
+    exactContract(runtime, 23, 34);
+    exactContract(decRuntime, 22, 33);
 }
 }  // namespace compatibility_test
