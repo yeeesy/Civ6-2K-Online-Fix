@@ -138,9 +138,34 @@ void WriteEventField(std::wostringstream& text, const FieldRead& field, Number v
     else text << QualityName(field.quality) << L"(Win32=" << field.error << L")";
 }
 
+struct RuntimeReason {
+    const wchar_t* code;
+    const wchar_t* detail;
+};
+
+RuntimeReason DescribeRuntime(const SessionDiagnostics& d) noexcept {
+    if (!d.validationAttempted ||
+        d.validationOutcome != static_cast<int>(RuntimeValidationOutcome::MutexLayoutMismatch))
+        return {};
+    switch (d.runtime.issue) {
+    case RuntimeIssue::CountOffset: return {L"count-offset", L"锁计数偏移不受支持"};
+    case RuntimeIssue::GameCodeSpan: return {L"game-code-span", L"无法确认游戏代码所在的映像区域"};
+    case RuntimeIssue::GameCodeRead: return {L"game-code-read", L"未能完整读取游戏代码"};
+    case RuntimeIssue::GameCodeMismatch: return {L"game-code-mismatch", L"游戏运行中的代码与预检结果不一致"};
+    case RuntimeIssue::RuntimeCodeRead: return {L"runtime-code-read", L"未能完整读取系统运行库的解锁函数"};
+    case RuntimeIssue::RuntimeCodeMismatch: return {L"runtime-code-mismatch", L"系统运行库的解锁函数与已支持的指令不匹配"};
+    case RuntimeIssue::VectorRead: return {L"lock-vector-read", L"未能读取锁向量"};
+    case RuntimeIssue::VectorLayout: return {L"lock-vector-layout", L"锁向量布局与预期不符"};
+    case RuntimeIssue::MutexPointer: return {L"mutex-pointer", L"未能取得有效的锁对象指针"};
+    case RuntimeIssue::MutexFields: return {L"mutex-fields", L"未能完整读取锁对象字段"};
+    case RuntimeIssue::None: break;
+    }
+    return {L"unclassified", L"未能确认锁相关代码或数据布局"};
+}
+
 void WriteEvidence(std::wostringstream& text, const SessionStatus& status) {
     const auto& d = status.diagnostics;
-    text << L"诊断格式：2（增强脱敏诊断）\r\n"
+    text << L"诊断格式：3（增强脱敏诊断）\r\n"
          << L"结果码：" << ResultCode(status.result) << L"\r\n"
          << L"当前阶段：" << PhaseCode(static_cast<int>(status.phase)) << L"\r\n";
     if (!d.available) {
@@ -164,8 +189,18 @@ void WriteEvidence(std::wostringstream& text, const SessionStatus& status) {
          << d.waitTimeoutMs << L"/" << d.monitorTimeoutMs << L"/" << d.monitorPollMs
          << L"\r\n进程扫描 Win32：" << d.scanError
          << L"\r\n运行时校验：" << (d.validationAttempted ? ValidationName(d.validationOutcome) : L"未执行")
-         << L"；Win32=" << d.validationError
-         << L"\r\nGuard 安装：" << (d.installAttempted ? InstallName(d.installOutcome) : L"未执行")
+         << L"；Win32=" << d.validationError << L"\r\n";
+    if (const auto reason = DescribeRuntime(d); reason.code)
+        text << L"运行时子原因：" << reason.code << L"\r\n";
+    if (d.validationAttempted) {
+        text << L"系统 MSVCP140.dll 文件版本：";
+        if (d.runtime.fileVersion) {
+            const auto& v = *d.runtime.fileVersion;
+            text << v[0] << L"." << v[1] << L"." << v[2] << L"." << v[3];
+        } else text << L"未采集";
+        text << L"\r\n";
+    }
+    text << L"Guard 安装：" << (d.installAttempted ? InstallName(d.installOutcome) : L"未执行")
          << L"；Win32=" << d.installError << L"\r\n";
     if (d.compatibilityCleanup) {
         text << L"自动适配撤销结果（类型码）：" << static_cast<int>(*d.compatibilityCleanup) << L"\r\n";
@@ -310,7 +345,7 @@ SessionPresentation PresentSessionResult(SessionResult result) {
                 PresentationTone::Warning, true, true};
     case SessionResult::RuntimeMismatchNoWrite:
         return {L"运行时安全校验未通过",
-                L"远程 PE、文件身份、IAT 精确导出或 mutex 布局不匹配；未安装 Hook Guard。",
+                L"未能确认运行环境符合要求。未安装 Hook Guard，请查看下方运行时校验结果。",
                 PresentationTone::Error, true, false};
     case SessionResult::GuardInstallFailed:
         return {L"保护安装失败",
@@ -345,6 +380,10 @@ SessionPresentation PresentSessionResult(SessionResult result) {
 SessionPresentation PresentSessionStatus(const SessionStatus& status) {
     if (status.result != SessionResult::None) {
         SessionPresentation result = PresentSessionResult(status.result);
+        if (status.result == SessionResult::RuntimeMismatchNoWrite) {
+            if (const auto reason = DescribeRuntime(status.diagnostics); reason.detail)
+                result.detail = std::wstring(reason.detail) + L"。未安装 Hook Guard。";
+        }
         if (!status.detail.empty()) {
             result.detail += L"\n\n" + status.detail;
         }
@@ -403,6 +442,11 @@ SessionPresentation PresentPlayerStatus(const SessionStatus& s) {
         return p;
     }
     switch(s.result) {
+    case SessionResult::RuntimeMismatchNoWrite:
+        if (const auto reason = DescribeRuntime(s.diagnostics); reason.detail)
+            p.detail = std::wstring(reason.detail) + L"。";
+        p.detail += L"未启用保护。请点“反馈问题”查看记录。";
+        break;
     case SessionResult::Fixed: case SessionResult::OnlineWithoutIntervention:
         p.headline=L"2K 已就绪";p.detail=L"可以关闭工具，继续游戏。";break;
     case SessionResult::MonitorTimedOutHookKept:

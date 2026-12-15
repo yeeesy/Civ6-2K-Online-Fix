@@ -83,6 +83,17 @@ FieldRead ReadServiceField(Reader&& reader, std::uintptr_t pointerAddress,
 }
 
 enum class VectorProbeState { NotAttempted, ReadFailed, NotCreated, Available, InvalidLayout };
+enum class RuntimeIssue {
+    None, CountOffset, GameCodeSpan, GameCodeRead, GameCodeMismatch,
+    RuntimeCodeRead, RuntimeCodeMismatch, VectorRead, VectorLayout,
+    MutexPointer, MutexFields,
+};
+using RuntimeFileVersion = std::array<std::uint16_t, 4>;
+struct RuntimeEvidence {
+    RuntimeIssue issue = RuntimeIssue::None;
+    std::optional<RuntimeFileVersion> fileVersion;
+};
+
 struct VectorProbe {
     VectorProbeState state = VectorProbeState::NotAttempted;
     std::uint32_t error = 0;
@@ -182,6 +193,7 @@ struct SessionDiagnostics {
     bool validationAttempted = false;
     int validationOutcome = 0;
     std::uint32_t validationError = 0;
+    RuntimeEvidence runtime;
     bool installAttempted = false;
     int installOutcome = 0;
     std::uint32_t installError = 0;

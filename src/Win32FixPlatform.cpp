@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <winver.h>
 #include <bcrypt.h>
 #include <psapi.h>
 #include <shellapi.h>
@@ -450,18 +451,37 @@ bool UnlockCallMatches(HANDLE process,std::uintptr_t base,const BuildProfile& pr
            MatchesIndirectUnlockCall(bytes,ret,profile.mtxUnlockIatRva);
 }
 
-bool CompatibleCodeMatches(HANDLE process, std::uintptr_t base, std::uintptr_t runtime,
-                           const CompatibilityLayout& layout) {
+RuntimeIssue CheckCompatibleCode(HANDLE process, std::uintptr_t base, std::uintptr_t runtime,
+                                 const CompatibilityLayout& layout) {
     for (const auto& proof : layout.code) {
         std::vector<std::uint8_t> bytes(proof.bytes.size());
         SIZE_T received = 0;
-        if (!IsCommittedImageSpan(process, base + proof.rva, bytes.size(), base, true) ||
-            !ReadProcessMemory(process, reinterpret_cast<LPCVOID>(base + proof.rva),
+        if (!IsCommittedImageSpan(process, base + proof.rva, bytes.size(), base, true))
+            return RuntimeIssue::GameCodeSpan;
+        if (!ReadProcessMemory(process, reinterpret_cast<LPCVOID>(base + proof.rva),
                                bytes.data(), bytes.size(), &received) ||
-            received != bytes.size() || bytes != proof.bytes) return false;
+            received != bytes.size()) return RuntimeIssue::GameCodeRead;
+        if (bytes != proof.bytes) return RuntimeIssue::GameCodeMismatch;
     }
-    std::array<std::uint8_t, 34> code{};
-    return ReadRemote(process, runtime, code) && MatchesMutexRuntime(code);
+    return CheckRuntimeInstructions([&](auto& code) { return ReadRemote(process, runtime, code); });
+}
+
+// Only for feedback, after system path and exact export validation. The file
+// on disk may have changed since loading. Never use its version to grant access.
+std::optional<RuntimeFileVersion> ReadRuntimeFileVersion(const std::filesystem::path& path) {
+    DWORD ignored = 0;
+    const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &ignored);
+    if (size == 0 || size > 1024U * 1024U) return std::nullopt;
+    std::vector<std::uint8_t> buffer(size);
+    if (!GetFileVersionInfoW(path.c_str(), 0, size, buffer.data())) return std::nullopt;
+    void* block = nullptr;
+    UINT length = 0;
+    if (!VerQueryValueW(buffer.data(), L"\\", &block, &length) ||
+        !block || length < sizeof(VS_FIXEDFILEINFO)) return std::nullopt;
+    const auto* info = static_cast<const VS_FIXEDFILEINFO*>(block);
+    if (info->dwSignature != VS_FFI_SIGNATURE) return std::nullopt;
+    return RuntimeFileVersion{HIWORD(info->dwFileVersionMS), LOWORD(info->dwFileVersionMS),
+                              HIWORD(info->dwFileVersionLS), LOWORD(info->dwFileVersionLS)};
 }
 
 bool IsExpectedSystemRuntimePath(const std::filesystem::path& path,
@@ -1135,7 +1155,8 @@ RuntimeValidationResult Win32FixPlatform::ValidateRuntime(
         impl_->process.Reset();
         return {RuntimeValidationOutcome::MutexLayoutMismatch,
                 ERROR_INVALID_DATA,
-                L"Build Profile mutex count 偏移无法由 Hook Guard 安全编码。"};
+                L"Build Profile mutex count 偏移无法由 Hook Guard 安全编码。",
+                VectorProbeState::NotAttempted, std::nullopt, {RuntimeIssue::CountOffset, std::nullopt}};
     }
 
     const std::uintptr_t iatAddress =
@@ -1259,11 +1280,15 @@ RuntimeValidationResult Win32FixPlatform::ValidateRuntime(
 
     const std::uintptr_t vectorAddress =
         mainModule->base + profile.opensslLockVectorRva;
+    const auto version = ReadRuntimeFileVersion(runtimePath);
     if (cached->adapted) {
-        if (!CompatibleCodeMatches(impl_->process.Get(), mainModule->base, originalTarget, cached->adapted->layout)) {
+        const auto issue = CheckCompatibleCode(impl_->process.Get(), mainModule->base,
+                                               originalTarget, cached->adapted->layout);
+        if (issue != RuntimeIssue::None) {
             impl_->process.Reset();
             return {RuntimeValidationOutcome::MutexLayoutMismatch, ERROR_INVALID_DATA,
-                    L"系统运行库的锁计数及所有者布局不符合现有修复方法。"};
+                    L"游戏代码或系统运行库指令校验未通过。", VectorProbeState::NotAttempted,
+                    std::nullopt, {issue, version}};
         }
     }
     const auto vector = ReadLockVector(
@@ -1276,7 +1301,9 @@ RuntimeValidationResult Win32FixPlatform::ValidateRuntime(
         impl_->process.Reset();
         return {RuntimeValidationOutcome::MutexLayoutMismatch,
                 vector.error,
-                L"OpenSSL 锁向量不可读或布局与 Build Profile 不一致。", vector.state};
+                L"OpenSSL 锁向量不可读或布局与 Build Profile 不一致。", vector.state, std::nullopt,
+                {vector.state == VectorProbeState::ReadFailed ? RuntimeIssue::VectorRead
+                                                              : RuntimeIssue::VectorLayout, version}};
     }
     if (vector.state == VectorProbeState::Available) {
         std::uintptr_t lock = 0;
@@ -1289,15 +1316,21 @@ RuntimeValidationResult Win32FixPlatform::ValidateRuntime(
             lock == 0 ||
             !IsAddressAdditionSafe(
                 lock, (std::max)(profile.mutexOwnerOffset,
-                                 profile.mutexCountOffset)) ||
-            !ReadRemote(impl_->process.Get(),
+                                profile.mutexCountOffset))) {
+            impl_->process.Reset();
+            return {RuntimeValidationOutcome::MutexLayoutMismatch, ERROR_INVALID_DATA,
+                    L"无法取得有效的锁对象指针。", VectorProbeState::ReadFailed, std::nullopt,
+                    {RuntimeIssue::MutexPointer, version}};
+        }
+        if (!ReadRemote(impl_->process.Get(),
                         lock + profile.mutexOwnerOffset, owner) ||
             !ReadRemote(impl_->process.Get(),
                         lock + profile.mutexCountOffset, count)) {
             impl_->process.Reset();
             return {RuntimeValidationOutcome::MutexLayoutMismatch,
                     ERROR_INVALID_DATA,
-                    L"无法按 Profile 读取 OpenSSL mutex owner/count。", VectorProbeState::ReadFailed};
+                    L"无法按 Profile 读取 OpenSSL mutex owner/count。", VectorProbeState::ReadFailed,
+                    std::nullopt, {RuntimeIssue::MutexFields, version}};
         }
         observedMutexCount = count;
         impl_->logger.Event("mutex_layout_probe",
@@ -1318,7 +1351,8 @@ RuntimeValidationResult Win32FixPlatform::ValidateRuntime(
             impl_->process.Reset();
             return {RuntimeValidationOutcome::ReadFailed,
                     error == ERROR_SUCCESS ? ERROR_INVALID_STATE : error,
-                    L"只读校验完成，但无法为同一目标建立受限写入句柄。"};
+                    L"只读校验完成，但无法为同一目标建立受限写入句柄。", vector.state,
+                    observedMutexCount, {RuntimeIssue::None, version}};
         }
         impl_->process = std::move(writeProcess);
     }
@@ -1342,7 +1376,8 @@ RuntimeValidationResult Win32FixPlatform::ValidateRuntime(
             (guardEnabled ? std::string("true") : std::string("false")) +
             ",\"writes\":false");
     return {RuntimeValidationOutcome::Valid, ERROR_SUCCESS,
-            L"远程 PE、IAT 和运行库契约校验通过。", vector.state, observedMutexCount};
+            L"远程 PE、IAT 和运行库契约校验通过。", vector.state, observedMutexCount,
+            {RuntimeIssue::None, version}};
 }
 
 GuardInstallResult Win32FixPlatform::InstallGuard(
@@ -1359,8 +1394,8 @@ GuardInstallResult Win32FixPlatform::InstallGuard(
     const auto* cached = impl_->FindBuild(target.imagePath);
     if (!UnlockCallMatches(impl_->process.Get(),impl_->moduleBase,profile) ||
         !cached || cached->profile != &profile ||
-        (cached->adapted && !CompatibleCodeMatches(impl_->process.Get(), impl_->moduleBase,
-                                                  impl_->validatedOriginal, cached->adapted->layout)) ||
+        (cached->adapted && CheckCompatibleCode(impl_->process.Get(), impl_->moduleBase,
+                impl_->validatedOriginal, cached->adapted->layout) != RuntimeIssue::None) ||
         !ReadRemote(impl_->process.Get(), impl_->validatedIat, currentIat) ||
         currentIat != impl_->validatedOriginal) {
         return {GuardInstallOutcome::FailedNoHook, {}, ERROR_INVALID_STATE,

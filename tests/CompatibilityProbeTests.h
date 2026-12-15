@@ -126,5 +126,20 @@ template <class Tests> void Run(Tests& tests) {
     runtime[6]=0x4c;
     exactContract(runtime, 23, 34);
     exactContract(decRuntime, 22, 33);
+    using Issue = civ6fix::RuntimeIssue;
+    auto check = [&](bool readable, auto bytes) {
+        return civ6fix::CheckRuntimeInstructions([&](auto& output) {
+            output = bytes;
+            return readable;
+        });
+    };
+    tests.Expect(check(false, decRuntime) == Issue::RuntimeCodeRead &&
+                 check(false, runtime) == Issue::RuntimeCodeRead,
+                 "failed reads cannot report either instruction form as valid");
+    auto damaged = decRuntime;
+    damaged[6] ^= 1;
+    tests.Expect(check(true, damaged) == Issue::RuntimeCodeMismatch &&
+                 check(true, runtime) == Issue::None && check(true, decRuntime) == Issue::None,
+                 "only exact readable runtime instructions pass the diagnostic check");
 }
 }  // namespace compatibility_test

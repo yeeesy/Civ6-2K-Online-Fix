@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Civ6FixCore.h"
+#include "DiagnosticData.h"
 #include <optional>
 
 namespace civ6fix {
@@ -28,5 +28,12 @@ std::optional<CompatibilityLayout> ProbeCompatibility(
     const std::vector<std::uint8_t>& file);
 
 bool MatchesMutexRuntime(const std::array<std::uint8_t, 34>& code) noexcept;
+
+template <class Reader>
+RuntimeIssue CheckRuntimeInstructions(Reader&& readExact) {
+    std::array<std::uint8_t, 34> code{};
+    if (!readExact(code)) return RuntimeIssue::RuntimeCodeRead;
+    return MatchesMutexRuntime(code) ? RuntimeIssue::None : RuntimeIssue::RuntimeCodeMismatch;
+}
 
 }  // namespace civ6fix

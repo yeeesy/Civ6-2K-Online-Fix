@@ -149,6 +149,7 @@ struct RuntimeValidationResult {
     std::wstring detail;
     VectorProbeState mutexProbe = VectorProbeState::NotAttempted;
     std::optional<std::int32_t> mutexCount;
+    RuntimeEvidence runtime;
 };
 
 struct InstalledGuard {
