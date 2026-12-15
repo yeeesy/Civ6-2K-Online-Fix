@@ -228,11 +228,21 @@ std::optional<CompatibilityLayout> ProbeCompatibility(const std::vector<std::uin
 }
 
 bool MatchesMutexRuntime(const std::array<std::uint8_t, 34>& code) noexcept {
-    // Exact decrement/owner-reset ABI; only the RIP-relative call varies.
-    constexpr std::uint8_t prefix[]{0x48,0x83,0xec,0x28,0x83,0x69,0x4c,0x01,0x75,0x11,
+    // Recognize two exact encodings of the same count/owner contract.
+    // SUB and DEC both set ZF for the following JNZ. Their different CF
+    // behavior is immaterial here: no later instruction consumes CF.
+    constexpr std::uint8_t subPrefix[]{0x48,0x83,0xec,0x28,0x83,0x69,0x4c,0x01,0x75,0x11,
+        0xc7,0x41,0x48,0xff,0xff,0xff,0xff,0x48,0x83,0xc1,0x10,0xff,0x15};
+    constexpr std::uint8_t decPrefix[]{0x48,0x83,0xec,0x28,0xff,0x49,0x4c,0x75,0x11,
         0xc7,0x41,0x48,0xff,0xff,0xff,0xff,0x48,0x83,0xc1,0x10,0xff,0x15};
     constexpr std::uint8_t suffix[]{0x33,0xc0,0x48,0x83,0xc4,0x28,0xc3};
-    return std::equal(std::begin(prefix), std::end(prefix), code.begin()) &&
-           std::equal(std::begin(suffix), std::end(suffix), code.begin() + 27);
+    const auto matches = [&](const auto& prefix) {
+        // Only the four-byte RIP-relative call displacement is variable.
+        // The shorter DEC function ends at byte 33; byte 34 is outside it.
+        return std::equal(std::begin(prefix), std::end(prefix), code.begin()) &&
+               std::equal(std::begin(suffix), std::end(suffix),
+                          code.begin() + sizeof(prefix) + 4);
+    };
+    return matches(subPrefix) || matches(decPrefix);
 }
 }  // namespace civ6fix
