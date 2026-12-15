@@ -8,7 +8,7 @@
 
 ## 当前版本
 
-**1.2.3** 改进更新中断恢复、文件冲突保护和超时判定。已有 1.2.0 至 1.2.2 用户可在工具中检查更新。首次使用请从 [Releases](https://github.com/yeeesy/Civ6-2K-Online-Fix/releases) 下载 ZIP。详见 [1.2.3 更新说明](docs/RELEASE_NOTES_1.2.3.md)。
+**1.2.4** 修复部分电脑使用新版 MSVC 运行库时出现的“运行时安全校验未通过”，并在脱敏报告中细分失败原因。感谢 [Z-Vanadium 的适配贡献](https://github.com/yeeesy/Civ6-2K-Online-Fix/pull/7)。已有 1.2.0 至 1.2.3 用户可在工具中检查更新。首次使用请从 [Releases](https://github.com/yeeesy/Civ6-2K-Online-Fix/releases) 下载 ZIP。详见 [1.2.4 更新说明](docs/RELEASE_NOTES_1.2.4.md)。
 
 沿用 1.2.1 的游戏兼容检查和已实测的 Windows Steam 版《文明 VI》`1.0.12.74` DX11、DX12 支持，并保留旧构建支持。感谢 [TUcookie 的前期适配贡献](https://github.com/yeeesy/Civ6-2K-Online-Fix/pull/2)。
 
@@ -92,4 +92,4 @@ Civ6_2K_Online_Fix.exe --self-test          纯离线自检
 
 ## English summary
 
-Civ6 2K Online Fix is an unofficial Windows helper for a specific local initialization failure in the Steam version of Civilization VI. Version 1.2.3 improves interrupted update recovery, protection of user files and timeout reporting. It retains the existing DX11/DX12 support for 1.0.12.74 and earlier supported builds. See the [project and releases](https://github.com/yeeesy/Civ6-2K-Online-Fix).
+Civ6 2K Online Fix is an unofficial Windows helper for a specific local initialization failure in the Steam version of Civilization VI. Version 1.2.4 recognizes an additional MSVC mutex instruction encoding and gives more precise runtime diagnostics. It retains DX11/DX12 support for 1.0.12.74 and earlier supported builds. See the [project and releases](https://github.com/yeeesy/Civ6-2K-Online-Fix).

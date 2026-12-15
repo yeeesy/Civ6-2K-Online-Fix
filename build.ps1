@@ -305,6 +305,7 @@ $appArgs = @($commonCompilerArgs) + @(
     'psapi.lib'
     'shell32.lib'
     'user32.lib'
+    'version.lib'
 ) + $libraryArgs
 
 & $compiler @appArgs

@@ -87,7 +87,8 @@ public:
     civ6fix::RuntimeValidationResult ValidateRuntime(
         const civ6fix::TargetProcess&, const civ6fix::BuildProfile&) override {
         ++validationCalls;
-        return {validationOutcome, 0, L"scripted validation"};
+        return {validationOutcome, validationError, L"scripted validation", validationProbe,
+                std::nullopt, runtimeEvidence};
     }
 
     civ6fix::GuardInstallResult InstallGuard(
@@ -131,6 +132,9 @@ public:
     std::shared_ptr<const civ6fix::BuildProfile> profileOwner;
     civ6fix::RuntimeValidationOutcome validationOutcome =
         civ6fix::RuntimeValidationOutcome::Valid;
+    std::uint32_t validationError = 0;
+    civ6fix::VectorProbeState validationProbe = civ6fix::VectorProbeState::NotAttempted;
+    civ6fix::RuntimeEvidence runtimeEvidence;
     civ6fix::GuardInstallOutcome installOutcome =
         civ6fix::GuardInstallOutcome::FailedNoHook;
     civ6fix::TargetRunState targetRunState = civ6fix::TargetRunState::Exited;
@@ -537,7 +541,7 @@ void TestSessionReview(TestRunner& tests) {
                      diagnosticObserver.last.ssoState == -1 &&
                      diagnosticPlatform.restoreCalls == 0,
                  "failed final reads do not present stale values as current or remove guard");
-    tests.Expect(failedReadReport.find(L"诊断格式：2") != std::wstring::npos &&
+    tests.Expect(failedReadReport.find(L"诊断格式：3") != std::wstring::npos &&
                      failedReadReport.find(L"读取失败") != std::wstring::npos &&
                      failedReadReport.find(L"时间线") != std::wstring::npos &&
                      failedReadReport.find(L"毫秒") != std::wstring::npos,
@@ -940,6 +944,48 @@ int main() {
         mismatchSession.Run() == civ6fix::SessionResult::RuntimeMismatchNoWrite &&
             mismatchPlatform.installCalls == 0,
         "runtime mismatch fails closed before InstallGuard is called");
+
+    ListenerOrderPlatform vectorFailure(mismatchOrder);
+    vectorFailure.validationOutcome = civ6fix::RuntimeValidationOutcome::MutexLayoutMismatch;
+    vectorFailure.validationError = 13;
+    vectorFailure.validationProbe = civ6fix::VectorProbeState::InvalidLayout;
+    vectorFailure.runtimeEvidence.issue = civ6fix::RuntimeIssue::VectorLayout;
+    CapturingObserver vectorObserver;
+    civ6fix::FixSession vectorSession(vectorFailure, vectorObserver, listenerOptions);
+    const auto vectorResult = vectorSession.Run();
+    const auto vectorReport = civ6fix::BuildShareableDiagnostic(L"test", vectorObserver.last, false);
+    tests.Expect(vectorResult == civ6fix::SessionResult::RuntimeMismatchNoWrite &&
+                     vectorFailure.installCalls == 0 &&
+                     vectorReport.find(L"mutex-layout-mismatch；Win32=13") != std::wstring::npos &&
+                     vectorReport.find(L"lock-vector-layout") != std::wstring::npos &&
+                     vectorReport.find(L"MSVCP140.dll 文件版本：未采集") != std::wstring::npos &&
+                     vectorReport.find(L"scripted validation") == std::wstring::npos &&
+                     civ6fix::PresentPlayerStatus(vectorObserver.last).detail.find(L"锁向量") != std::wstring::npos,
+                 "invalid vector has a specific redacted reason without inventing runtime evidence");
+
+    using Issue = civ6fix::RuntimeIssue;
+    const std::pair<Issue, const wchar_t*> issueCases[] = {
+        {Issue::CountOffset, L"count-offset"}, {Issue::GameCodeSpan, L"game-code-span"},
+        {Issue::GameCodeRead, L"game-code-read"}, {Issue::GameCodeMismatch, L"game-code-mismatch"},
+        {Issue::RuntimeCodeRead, L"runtime-code-read"}, {Issue::RuntimeCodeMismatch, L"runtime-code-mismatch"},
+        {Issue::VectorRead, L"lock-vector-read"}, {Issue::MutexPointer, L"mutex-pointer"},
+        {Issue::MutexFields, L"mutex-fields"}, {Issue::None, L"unclassified"},
+    };
+    for (const auto& entry : issueCases) {
+        ListenerOrderPlatform failure(mismatchOrder);
+        failure.validationOutcome = civ6fix::RuntimeValidationOutcome::MutexLayoutMismatch;
+        failure.validationError = 13;
+        failure.runtimeEvidence = {entry.first, civ6fix::RuntimeFileVersion{14,52,37025,0}};
+        CapturingObserver failureObserver;
+        civ6fix::FixSession failureSession(failure, failureObserver, listenerOptions);
+        const auto outcome = failureSession.Run();
+        const auto report = civ6fix::BuildShareableDiagnostic(L"test", failureObserver.last, false);
+        tests.Expect(outcome == civ6fix::SessionResult::RuntimeMismatchNoWrite &&
+                         failure.installCalls == 0 && report.find(L"scripted validation") == std::wstring::npos &&
+                         report.find(std::wstring(L"运行时子原因：") + entry.second + L"\r\n") != std::wstring::npos &&
+                         report.find(L"MSVCP140.dll 文件版本：14.52.37025.0\r\n") != std::wstring::npos,
+                     "typed runtime failure propagates without private details or writes");
+    }
 
     std::vector<std::string> uncertainInstallOrder;
     ListenerOrderPlatform uncertainInstallPlatform(uncertainInstallOrder);

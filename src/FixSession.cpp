@@ -185,6 +185,7 @@ SessionResult FixSession::Run() {
     diagnostics_.validationError = validation.win32Error;
     diagnostics_.mutexProbe = validation.mutexProbe;
     diagnostics_.mutexCountBeforeGuard = validation.mutexCount;
+    diagnostics_.runtime = validation.runtime;
     if (validation.outcome != RuntimeValidationOutcome::Valid) {
         return Finish(SessionResult::RuntimeMismatchNoWrite, &target, nullptr,
                       validation.detail);
